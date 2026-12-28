@@ -1,24 +1,40 @@
 
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
-from app.database import test_database_connection
+
+from app.database import engine, Base, test_database_connection
+from app.models import Parent, ChildProfile, EmailVerificationToken
+from app.routers.auth import router as auth_router
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    test_database_connection()
+
+    Base.metadata.create_all(bind=engine)
+
+    print("Explore India database tables ready!")
+
+    yield
+
 
 app = FastAPI(
     title="Explore India API",
     description="Backend API for the Explore India educational adventure app.",
     version="1.0.0",
+    lifespan=lifespan
 )
 
 
-@app.on_event("startup")
-def startup_event():
-    test_database_connection()
+app.include_router(auth_router)
 
 
 @app.get("/")
 def root():
     return {
         "message": "Welcome to Explore India API",
-        "status": "running",
+        "status": "running"
     }
 
 
@@ -26,5 +42,5 @@ def root():
 def health_check():
     return {
         "status": "healthy",
-        "database": "configured",
+        "database": "connected"
     }
