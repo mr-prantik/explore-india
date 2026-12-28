@@ -72,7 +72,11 @@ class KnowledgeFact(Base):
 
     reviewed_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid,
-        ForeignKey("parents.id", ondelete="SET NULL"),
+        ForeignKey(
+            "parents.id",
+            name="fk_knowledge_facts_reviewed_by",
+            ondelete="SET NULL",
+        ),
         nullable=True,
     )
 
