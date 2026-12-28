@@ -1,6 +1,6 @@
+import { router } from "expo-router";
 import { useEffect, useRef } from "react";
 import {
-  Alert,
   Animated,
   Pressable,
   StatusBar,
@@ -29,13 +29,6 @@ export default function HomeScreen() {
       }),
     ]).start();
   }, [fadeAnim, slideAnim]);
-
-  const showNextStep = (screen: string) => {
-    Alert.alert(
-      "Coming up next!",
-      `${screen} will be available in the next development step.`,
-    );
-  };
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -135,7 +128,7 @@ export default function HomeScreen() {
               styles.primaryButton,
               pressed && styles.buttonPressed,
             ]}
-            onPress={() => showNextStep("Parent sign-up")}
+            onPress={() => router.push("/signup")}
           >
             <Text style={styles.primaryButtonText}>Start Adventure →</Text>
           </Pressable>
@@ -143,7 +136,7 @@ export default function HomeScreen() {
           <View style={styles.loginRow}>
             <Text style={styles.loginText}>Already have an account?</Text>
 
-            <Pressable onPress={() => showNextStep("Parent login")}>
+            <Pressable onPress={() => router.push("/login")}>
               <Text style={styles.loginLink}> Log in</Text>
             </Pressable>
           </View>

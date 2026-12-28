@@ -4,8 +4,17 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.database import engine, Base, test_database_connection
-from app.models import Parent, ChildProfile, EmailVerificationToken
+from app.models import (
+    Parent,
+    ChildProfile,
+    EmailVerificationToken,
+    PassportStamp,
+    QuizAttempt,
+)
 from app.routers.auth import router as auth_router
+
+from app.routers.child_profiles import router as child_profiles_router
+from app.routers.quiz import router as quiz_router
 
 
 @asynccontextmanager
@@ -28,6 +37,8 @@ app = FastAPI(
 
 
 app.include_router(auth_router)
+app.include_router(child_profiles_router)
+app.include_router(quiz_router)
 
 
 @app.get("/")
