@@ -51,3 +51,23 @@ def get_current_parent(
         )
 
     return parent
+
+
+def get_current_admin(
+    current_parent: Parent = Depends(get_current_parent)
+) -> Parent:
+    """Allow access only to explicitly configured administrator accounts."""
+
+    admin_emails = {
+        email.strip().lower()
+        for email in settings.ADMIN_EMAILS.split(",")
+        if email.strip()
+    }
+
+    if current_parent.email.strip().lower() not in admin_emails:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator access required."
+        )
+
+    return current_parent

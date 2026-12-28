@@ -3,27 +3,28 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app.database import engine, Base, test_database_connection
+from app.database import test_database_connection
 from app.models import (
     Parent,
     ChildProfile,
     EmailVerificationToken,
     PassportStamp,
     QuizAttempt,
+    Destination,
+    LearningCategory,
 )
-from app.routers.auth import router as auth_router
 
+from app.routers.auth import router as auth_router
 from app.routers.child_profiles import router as child_profiles_router
 from app.routers.quiz import router as quiz_router
+from app.routers.knowledge import router as knowledge_router
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     test_database_connection()
 
-    Base.metadata.create_all(bind=engine)
-
-    print("Explore India database tables ready!")
+    print("Explore India database connection ready!")
 
     yield
 
@@ -32,20 +33,21 @@ app = FastAPI(
     title="Explore India API",
     description="Backend API for the Explore India educational adventure app.",
     version="1.0.0",
-    lifespan=lifespan
+    lifespan=lifespan,
 )
 
 
 app.include_router(auth_router)
 app.include_router(child_profiles_router)
 app.include_router(quiz_router)
+app.include_router(knowledge_router)
 
 
 @app.get("/")
 def root():
     return {
         "message": "Welcome to Explore India API",
-        "status": "running"
+        "status": "running",
     }
 
 
@@ -53,5 +55,5 @@ def root():
 def health_check():
     return {
         "status": "healthy",
-        "database": "connected"
+        "database": "connected",
     }

@@ -49,3 +49,8 @@ backend/.env
 backend/venv/
 __pycache__/
 *.pyc
+
+.env
+.env.ai
+.env.*
+!.env.example
