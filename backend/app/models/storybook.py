@@ -7,6 +7,7 @@ from sqlalchemy import (
     ForeignKey,
     String,
     Text,
+    UniqueConstraint,
     Uuid,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -16,6 +17,15 @@ from app.database import Base
 
 class Storybook(Base):
     __tablename__ = "storybooks"
+
+    __table_args__ = (
+
+        UniqueConstraint(
+            "destination_id",
+            "category_id",
+            name="uq_storybook_destination_category",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         Uuid,

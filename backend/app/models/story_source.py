@@ -1,12 +1,18 @@
-
 import uuid
 
+from datetime import datetime
+
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
+    DateTime,
     ForeignKey,
+    String,
+    Text,
     Uuid,
     UniqueConstraint,
 )
+
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -58,4 +64,44 @@ class StorySource(Base):
         ForeignKey("story_pages.id", ondelete="CASCADE"),
         nullable=True,
         index=True,
+    )
+
+    publisher_snapshot: Mapped[str | None] = mapped_column(
+        String(200),
+        nullable=True,
+    )
+
+    source_title_snapshot: Mapped[str | None] = mapped_column(
+        String(300),
+        nullable=True,
+    )
+
+    source_url_snapshot: Mapped[str | None] = mapped_column(
+        String(1000),
+        nullable=True,
+    )
+
+    license_name_snapshot: Mapped[str | None] = mapped_column(
+        String(200),
+        nullable=True,
+    )
+
+    attribution_required_snapshot: Mapped[bool | None] = mapped_column(
+        Boolean,
+        nullable=True,
+    )
+
+    attribution_text_snapshot: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+
+    permission_reviewed_at_snapshot: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    permission_expires_at_snapshot: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
     )

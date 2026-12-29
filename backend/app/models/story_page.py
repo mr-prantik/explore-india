@@ -47,6 +47,11 @@ class StoryPage(Base):
         nullable=False,
     )
 
+    illustration_prompt: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+
     illustration_url: Mapped[str | None] = mapped_column(
         String(500),
         nullable=True,

@@ -143,6 +143,21 @@ class StoryVersion(Base):
         nullable=False,
     )
 
+    title: Mapped[str | None] = mapped_column(
+        String(200),
+        nullable=True,
+    )
+
+    description: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+
+    generated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
     status: Mapped[str] = mapped_column(
         String(20),
         default="draft",
