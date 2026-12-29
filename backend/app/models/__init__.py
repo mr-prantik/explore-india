@@ -16,6 +16,8 @@ from app.models.story_source import StorySource
 from app.models.story_activity import StoryActivity
 from app.models.knowledge_fact import KnowledgeFact
 
+from app.models.story_fact import StoryFact
+
 __all__ = [
     "Parent",
     "ChildProfile",
@@ -30,4 +32,5 @@ __all__ = [
     "KnowledgeSource",
     "StorySource",
     "StoryActivity",
+    "StoryFact",
 ]
