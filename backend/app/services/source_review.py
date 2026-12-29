@@ -1,28 +1,46 @@
 
 from datetime import datetime, timezone
-from urllib.parse import urlsplit
+from types import SimpleNamespace
+from uuid import UUID
 
 import httpx
+
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.database import settings
+from app.models.parent import Parent
 from app.models.knowledge_source import KnowledgeSource
+
 from app.services.knowledge_retrieval import (
     create_safe_client,
     check_robots_permission,
     validate_source_url,
 )
 
+from app.services.source_permissions import (
+    SourceOperation,
+    SourcePermissionError,
+    validate_approval_permissions,
+    validate_source_permissions,
+    require_documentation,
+)
 
-VALID_STATUSES = {"pending", "approved", "rejected"}
+
+VALID_STATUSES = {
+    "pending",
+    "approved",
+    "rejected",
+}
 
 
 def list_knowledge_sources(
     db: Session,
     status: str | None = None,
 ) -> list[KnowledgeSource]:
-    """List registered knowledge sources."""
 
     if status is not None and status not in VALID_STATUSES:
+
         raise ValueError(
             "Invalid source verification status."
         )
@@ -30,6 +48,7 @@ def list_knowledge_sources(
     query = db.query(KnowledgeSource)
 
     if status is not None:
+
         query = query.filter(
             KnowledgeSource.verification_status == status
         )
@@ -42,24 +61,16 @@ def list_knowledge_sources(
 def check_source_robots_permission(
     source_url: str,
 ) -> tuple[bool, str]:
-    """
-    Check robots.txt using the shared secure retrieval service.
-
-    Security controls:
-    - Exact configured URL allowlist.
-    - HTTPS-only connections.
-    - Public IP validation.
-    - DNS pinning.
-    - TLS certificate verification.
-    - No redirects.
-    - No environment proxies.
-    - Bounded robots.txt response size.
-    """
 
     if not validate_source_url(source_url):
-        return False, "Source URL is not configured or invalid."
+
+        return (
+            False,
+            "Source URL is not configured or invalid.",
+        )
 
     try:
+
         with create_safe_client(source_url) as client:
 
             return check_robots_permission(
@@ -68,92 +79,207 @@ def check_source_robots_permission(
             )
 
     except httpx.TimeoutException:
-        return False, "Timed out while checking robots.txt."
+
+        return (
+            False,
+            "Timed out while checking robots.txt.",
+        )
 
     except httpx.HTTPError:
+
         return (
             False,
             "Could not verify robots.txt due to a network error.",
         )
 
     except (ValueError, OSError) as exc:
+
         return False, str(exc)
+
+
+def validate_source_reviewer(
+    db: Session,
+    reviewed_by: UUID | None,
+) -> Parent:
+
+    if not isinstance(reviewed_by, UUID):
+
+        raise SourcePermissionError(
+            "A valid administrator reviewer is required."
+        )
+
+    reviewer = db.get(
+        Parent,
+        reviewed_by,
+        populate_existing=True,
+    )
+
+    if reviewer is None:
+
+        raise SourcePermissionError(
+            "Administrator reviewer not found."
+        )
+
+    if reviewer.is_verified is not True:
+
+        raise SourcePermissionError(
+            "Administrator account is not verified."
+        )
+
+    allowed_admins = {
+        email.strip().lower()
+        for email in settings.ADMIN_EMAILS.split(",")
+        if email.strip()
+    }
+
+    if reviewer.email.strip().lower() not in allowed_admins:
+
+        raise SourcePermissionError(
+            "Reviewer is not an authorized administrator."
+        )
+
+    return reviewer
 
 
 def review_knowledge_source(
     db: Session,
-    source_id,
+    source_id: UUID,
     decision: str,
     license_info: str | None = None,
     policy_url: str | None = None,
     review_notes: str | None = None,
-    reviewed_by=None,
+    reviewed_by: UUID | None = None,
+    *,
+    license_name: str | None = None,
+    automated_retrieval_allowed: bool | None = None,
+    ai_processing_allowed: bool | None = None,
+    evidence_storage_allowed: bool | None = None,
+    educational_adaptation_allowed: bool | None = None,
+    commercial_use_allowed: bool | None = None,
+    attribution_required: bool | None = None,
+    attribution_text: str | None = None,
+    permission_expires_at: datetime | None = None,
 ) -> KnowledgeSource:
-    """
-    Approve or reject a registered knowledge source.
 
-    Approval requires:
-    - Documented licensing or reuse policy.
-    - Valid HTTPS policy URL.
-    - Administrator review notes.
-    - Successful secure robots.txt permission check.
+    robots_failure_message = None
 
-    Source approval does not approve extracted knowledge facts.
-    """
+    try:
 
-    if decision not in {"approved", "rejected"}:
-        raise ValueError(
-            "Decision must be approved or rejected."
+        if decision not in {"approved", "rejected"}:
+
+            raise SourcePermissionError(
+                "Decision must be approved or rejected."
+            )
+
+        reviewer = validate_source_reviewer(
+            db,
+            reviewed_by,
         )
 
-    source = db.query(KnowledgeSource).filter(
-        KnowledgeSource.id == source_id
-    ).first()
+        source = db.execute(
+            select(KnowledgeSource)
+            .where(
+                KnowledgeSource.id == source_id
+            )
+            .with_for_update()
+            .execution_options(
+                populate_existing=True
+            )
+        ).scalar_one_or_none()
 
-    if source is None:
-        raise ValueError(
-            "Knowledge source not found."
+        if source is None:
+
+            raise ValueError(
+                "Knowledge source not found."
+            )
+
+        # ---------------------------------------------
+        # Source rejection or approval revocation
+        # ---------------------------------------------
+
+        if decision == "rejected":
+
+            if review_notes is None:
+
+                normalized_notes = (
+                    "Source rejected during "
+                    "administrator review."
+                )
+
+            else:
+
+                normalized_notes = require_documentation(
+                    review_notes,
+                    "Review notes",
+                    5000,
+                )
+
+            source.verification_status = "rejected"
+            source.review_notes = normalized_notes
+            source.reviewed_by = reviewer.id
+            source.reviewed_at = datetime.now(
+                timezone.utc
+            )
+
+            db.commit()
+            db.refresh(source)
+
+            return source
+
+        # ---------------------------------------------
+        # Validate proposed approval declarations
+        # ---------------------------------------------
+
+        proposed_permissions = SimpleNamespace(
+            license_name=license_name,
+            license_info=license_info,
+            policy_url=policy_url,
+
+            automated_retrieval_allowed=(
+                automated_retrieval_allowed
+            ),
+
+            ai_processing_allowed=(
+                ai_processing_allowed
+            ),
+
+            evidence_storage_allowed=(
+                evidence_storage_allowed
+            ),
+
+            educational_adaptation_allowed=(
+                educational_adaptation_allowed
+            ),
+
+            commercial_use_allowed=(
+                commercial_use_allowed
+            ),
+
+            attribution_required=attribution_required,
+            attribution_text=attribution_text,
+
+            permission_expires_at=(
+                permission_expires_at
+            ),
+
+            review_notes=review_notes,
         )
 
-    now = datetime.now(timezone.utc)
+        validate_approval_permissions(
+            proposed_permissions
+        )
 
-    if decision == "approved":
+        if not validate_source_url(
+            source.source_url
+        ):
 
-        if not license_info or not license_info.strip():
-            raise ValueError(
-                "Document the source's license or reuse policy."
+            raise SourcePermissionError(
+                "Source URL is not configured or invalid."
             )
 
-        if not policy_url or not policy_url.strip():
-            raise ValueError(
-                "Provide the URL of the source's terms or licensing policy."
-            )
-
-        try:
-            parsed_policy_url = urlsplit(
-                policy_url.strip()
-            )
-
-            valid_policy_url = (
-                parsed_policy_url.scheme == "https"
-                and bool(parsed_policy_url.hostname)
-                and not parsed_policy_url.username
-                and not parsed_policy_url.password
-                and parsed_policy_url.port in (None, 443)
-            )
-
-        except (ValueError, TypeError):
-            valid_policy_url = False
-
-        if not valid_policy_url:
-            raise ValueError(
-                "Policy URL must be a valid HTTPS URL."
-            )
-
-        if not review_notes or not review_notes.strip():
-            raise ValueError(
-                "Record the evidence and restrictions in review notes."
-            )
+        # ---------------------------------------------
+        # Secure robots.txt verification
+        # ---------------------------------------------
 
         robots_allowed, robots_message = (
             check_source_robots_permission(
@@ -161,10 +287,20 @@ def review_knowledge_source(
             )
         )
 
-        source.robots_checked_at = now
-        source.robots_allowed = robots_allowed
+        now = datetime.now(timezone.utc)
 
-        if not robots_allowed:
+        source.robots_checked_at = now
+        source.robots_allowed = (
+            robots_allowed is True
+        )
+
+        # ---------------------------------------------
+        # Failed robots verification
+        # ---------------------------------------------
+
+        if robots_allowed is not True:
+
+            source.verification_status = "pending"
 
             source.review_notes = (
                 review_notes.strip()
@@ -172,40 +308,128 @@ def review_knowledge_source(
                 + robots_message
             )
 
-            source.reviewed_by = reviewed_by
+            source.reviewed_by = reviewer.id
             source.reviewed_at = now
-            source.verification_status = "pending"
 
-            db.commit()
-            db.refresh(source)
-
-            raise ValueError(
+            robots_failure_message = (
                 "Source was not approved: "
                 + robots_message
             )
 
-        source.license_info = license_info.strip()
-        source.policy_url = policy_url.strip()
+            # Persist the failed robots audit.
+            # Do not grant the proposed permissions.
 
-        source.review_notes = (
-            review_notes.strip()
-            + "\nRobots check: "
-            + robots_message
+            db.commit()
+
+        else:
+
+            # Revalidate expiration after the network
+            # request before saving any permissions.
+
+            validate_approval_permissions(
+                proposed_permissions,
+                now=now,
+            )
+
+            # -----------------------------------------
+            # Save licensing documentation
+            # -----------------------------------------
+
+            source.license_name = license_name.strip()
+            source.license_info = license_info.strip()
+            source.policy_url = policy_url.strip()
+
+            # -----------------------------------------
+            # Save explicit usage permissions
+            # -----------------------------------------
+
+            source.automated_retrieval_allowed = (
+                automated_retrieval_allowed
+            )
+
+            source.ai_processing_allowed = (
+                ai_processing_allowed
+            )
+
+            source.evidence_storage_allowed = (
+                evidence_storage_allowed
+            )
+
+            source.educational_adaptation_allowed = (
+                educational_adaptation_allowed
+            )
+
+            source.commercial_use_allowed = (
+                commercial_use_allowed
+            )
+
+            # -----------------------------------------
+            # Save attribution requirements
+            # -----------------------------------------
+
+            source.attribution_required = (
+                attribution_required
+            )
+
+            source.attribution_text = (
+                attribution_text.strip()
+                if attribution_text is not None
+                else None
+            )
+
+            # -----------------------------------------
+            # Save permission lifecycle information
+            # -----------------------------------------
+
+            source.permission_reviewed_at = now
+
+            source.permission_expires_at = (
+                permission_expires_at
+            )
+
+            # -----------------------------------------
+            # Save administrator audit information
+            # -----------------------------------------
+
+            source.review_notes = (
+                review_notes.strip()
+                + "\nRobots check: "
+                + robots_message
+            )
+
+            source.reviewed_by = reviewer.id
+            source.reviewed_at = now
+
+            source.verification_status = "approved"
+
+            # Final runtime validation before commit.
+
+            validate_source_permissions(
+                source,
+                SourceOperation.APPROVAL,
+                now=now,
+            )
+
+            db.commit()
+            db.refresh(source)
+
+            return source
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    # Raise outside the rollback handler because the
+    # failed robots audit has intentionally been saved.
+
+    if robots_failure_message is not None:
+
+        raise SourcePermissionError(
+            robots_failure_message
         )
 
-    else:
-
-        source.review_notes = (
-            review_notes.strip()
-            if review_notes and review_notes.strip()
-            else "Source rejected during administrator review."
-        )
-
-    source.verification_status = decision
-    source.reviewed_by = reviewed_by
-    source.reviewed_at = now
-
-    db.commit()
-    db.refresh(source)
-
-    return source
+    raise RuntimeError(
+        "Unexpected source review outcome."
+    )

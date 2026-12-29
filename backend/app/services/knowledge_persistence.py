@@ -19,6 +19,37 @@ from app.services.knowledge_extraction import (
     process_fact_candidates,
 )
 
+from app.services.source_permissions import (
+    SourceOperation,
+    SourcePermissionError,
+    validate_source_permissions,
+)
+
+
+def validate_persistence_permission(
+    source: KnowledgeSource | None,
+    expected_url: str,
+) -> None:
+    """
+    Verify that source material is authorized for
+    candidate fact and evidence storage.
+    """
+
+    validate_source_permissions(
+        source,
+        SourceOperation.FACT_STORAGE,
+    )
+
+    if source.source_url != expected_url:
+        raise SourcePermissionError(
+            "Source URL does not match the registered source."
+        )
+
+    if not validate_source_url(expected_url):
+        raise SourcePermissionError(
+            "Source URL is not permitted."
+        )
+
 
 def persist_knowledge_facts(
     db: Session,
@@ -32,8 +63,21 @@ def persist_knowledge_facts(
     """
     Store validated candidate facts as pending.
 
-    This internal service must only receive source material
-    from the trusted knowledge ingestion workflow.
+    Governance controls:
+
+    - Lock the registered knowledge source.
+    - Refresh current database permissions.
+    - Enforce retrieval, AI and evidence storage rights.
+    - Validate licensing and attribution documentation.
+    - Enforce permission expiration.
+    - Verify source URL consistency.
+    - Revalidate supporting evidence.
+    - Prevent duplicate candidate facts.
+    - Recheck permissions before transaction commit.
+    - Require human review of all newly stored facts.
+
+    This internal service must only receive source
+    material from the trusted ingestion workflow.
 
     This function owns its database transaction.
     Use a dedicated database session.
@@ -41,7 +85,7 @@ def persist_knowledge_facts(
 
     try:
 
-        # 1. Load and lock the knowledge source.
+        # 1. Load, refresh and lock the knowledge source.
 
         source = db.execute(
             select(KnowledgeSource)
@@ -49,59 +93,19 @@ def persist_knowledge_facts(
                 KnowledgeSource.id == knowledge_source_id
             )
             .with_for_update()
+            .execution_options(
+                populate_existing=True,
+            )
         ).scalar_one_or_none()
 
-        if source is None:
-            raise ValueError(
-                "Knowledge source was not found."
-            )
+        # 2. Initial storage permission checkpoint.
 
-        if source.verification_status != "approved":
-            raise ValueError(
-                "Knowledge source is not approved."
-            )
+        validate_persistence_permission(
+            source,
+            source_url,
+        )
 
-        if source.robots_allowed is not True:
-            raise ValueError(
-                "Source retrieval permission is missing."
-            )
-
-        if not source.license_info:
-            raise ValueError(
-                "Source licensing information is missing."
-            )
-
-        if not source.policy_url:
-            raise ValueError(
-                "Source policy URL is missing."
-            )
-
-        if not source.review_notes:
-            raise ValueError(
-                "Source review notes are missing."
-            )
-
-        if source.reviewed_at is None:
-            raise ValueError(
-                "Source review timestamp is missing."
-            )
-
-        if source.robots_checked_at is None:
-            raise ValueError(
-                "Source robots check is missing."
-            )
-
-        if source.source_url != source_url:
-            raise ValueError(
-                "Source URL does not match the registered source."
-            )
-
-        if not validate_source_url(source_url):
-            raise ValueError(
-                "Source URL is not permitted."
-            )
-
-        # 2. Verify the destination.
+        # 3. Verify the destination.
 
         destination = db.get(
             Destination,
@@ -118,7 +122,7 @@ def persist_knowledge_facts(
                 "Destination is inactive."
             )
 
-        # 3. Verify the learning category.
+        # 4. Verify the learning category.
 
         category = db.get(
             LearningCategory,
@@ -130,7 +134,7 @@ def persist_knowledge_facts(
                 "Learning category was not found."
             )
 
-        # 4. Revalidate candidate facts before persistence.
+        # 5. Revalidate candidate facts.
 
         if not isinstance(facts, list):
             raise ValueError(
@@ -167,7 +171,7 @@ def persist_knowledge_facts(
                 "Candidate facts failed persistence validation."
             )
 
-        # 5. Load existing facts for duplicate detection.
+        # 6. Load existing facts for duplicate detection.
 
         existing_facts = db.execute(
             select(KnowledgeFact).where(
@@ -190,7 +194,7 @@ def persist_knowledge_facts(
         inserted_facts = []
         skipped_duplicates = 0
 
-        # 6. Store new facts with pending review status.
+        # 7. Stage new facts with pending review status.
 
         for fact in validation["accepted"]:
 
@@ -219,6 +223,8 @@ def persist_knowledge_facts(
                 source_locator=source_url,
 
                 review_status="pending",
+
+                reviewed_by=None,
 
                 reviewed_at=None,
 
@@ -259,7 +265,29 @@ def persist_knowledge_facts(
             "inserted_facts": inserted_facts,
         }
 
-        # 7. Commit the complete transaction.
+        # 8. Recheck permissions before flushing.
+
+        validate_persistence_permission(
+            source,
+            source_url,
+        )
+
+        # 9. Send pending INSERT statements to PostgreSQL.
+        # The transaction remains uncommitted.
+
+        db.flush()
+
+        # 10. Final permission checkpoint.
+        #
+        # The source row remains locked, but permission
+        # expiration can still occur during processing.
+
+        validate_persistence_permission(
+            source,
+            source_url,
+        )
+
+        # 11. Commit the complete transaction.
 
         db.commit()
 

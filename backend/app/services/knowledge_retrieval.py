@@ -12,9 +12,16 @@ from sqlalchemy.orm import Session
 
 from app.data.approved_sources import APPROVED_SOURCES
 from app.models.knowledge_source import KnowledgeSource
+
 from app.services.safe_http_transport import (
     SafeHTTPTransport,
     resolve_public_addresses,
+)
+
+from app.services.source_permissions import (
+    SourceOperation,
+    SourcePermissionError,
+    validate_source_permissions,
 )
 
 
@@ -64,6 +71,7 @@ def validate_source_url(url: str) -> bool:
         try:
             ip_address(parsed.hostname)
             return False
+
         except ValueError:
             pass
 
@@ -117,6 +125,7 @@ def read_limited_response(
     for chunk in response.iter_bytes(
         chunk_size=8192
     ):
+
         if len(content) + len(chunk) > max_bytes:
             raise ValueError(error_message)
 
@@ -142,15 +151,18 @@ def check_robots_permission(
     )
 
     try:
+
         with client.stream(
             "GET",
             robots_url,
         ) as response:
 
             if response.status_code == 404:
+
                 return True, "No robots.txt file found."
 
             if response.status_code == 403:
+
                 return (
                     False,
                     "robots.txt access forbidden (HTTP 403); "
@@ -158,6 +170,7 @@ def check_robots_permission(
                 )
 
             if response.status_code != 200:
+
                 return (
                     False,
                     f"robots.txt returned unexpected HTTP "
@@ -189,6 +202,7 @@ def check_robots_permission(
         )
 
         if not allowed:
+
             return (
                 False,
                 "Retrieval disallowed by robots.txt.",
@@ -197,15 +211,18 @@ def check_robots_permission(
         return True, "Allowed by robots.txt."
 
     except httpx.TimeoutException:
+
         return False, "Timed out while checking robots.txt."
 
     except httpx.HTTPError:
+
         return (
             False,
             "Could not verify robots.txt due to a network error.",
         )
 
     except ValueError as exc:
+
         return False, str(exc)
 
 
@@ -260,6 +277,39 @@ def extract_page_metadata(
     }
 
 
+def validate_retrieval_permission(
+    db: Session,
+    source: KnowledgeSource,
+    expected_url: str,
+) -> None:
+    """
+    Refresh the source's database state and verify
+    that automated retrieval remains permitted.
+
+    This function does not explicitly modify or commit
+    database records.
+    """
+
+    db.refresh(source)
+
+    if source.source_url != expected_url:
+
+        raise SourcePermissionError(
+            "Source URL changed during retrieval."
+        )
+
+    if not validate_source_url(source.source_url):
+
+        raise SourcePermissionError(
+            "Source URL is not configured or invalid."
+        )
+
+    validate_source_permissions(
+        source,
+        SourceOperation.RETRIEVAL,
+    )
+
+
 def retrieve_approved_sources(
     db: Session,
     knowledge_source_id: uuid.UUID | None = None,
@@ -269,6 +319,13 @@ def retrieve_approved_sources(
 
     Security controls:
     - Mandatory database approval.
+    - Explicit automated retrieval permission.
+    - Valid licensing documentation.
+    - Documented attribution requirements.
+    - Permission expiration enforcement.
+    - Database permission refresh before network access.
+    - Permission revalidation after robots verification.
+    - Permission revalidation before returning content.
     - Exact configured URL allowlist.
     - HTTPS-only connections.
     - Validated IP pinning.
@@ -282,20 +339,17 @@ def retrieve_approved_sources(
     or store complete webpages.
     """
 
-    # registered_sources = (
-    #     db.query(KnowledgeSource).all()
-    # )
-
-
-    query = db.query(KnowledgeSource)
+    query = db.query(
+        KnowledgeSource
+    ).populate_existing()
 
     if knowledge_source_id is not None:
+
         query = query.filter(
-        KnowledgeSource.id == knowledge_source_id
-    )
+            KnowledgeSource.id == knowledge_source_id
+        )
 
     registered_sources = query.all()
-
 
     results = []
 
@@ -310,7 +364,10 @@ def retrieve_approved_sources(
             "source_url": source_url,
         }
 
-        # Database approval is mandatory.
+        # -----------------------------------------
+        # 1. Database approval is mandatory.
+        # -----------------------------------------
+
         if source.verification_status != "approved":
 
             results.append({
@@ -320,7 +377,10 @@ def retrieve_approved_sources(
 
             continue
 
-        # Exact configured URL is mandatory.
+        # -----------------------------------------
+        # 2. Exact configured URL is mandatory.
+        # -----------------------------------------
+
         if source_url not in CONFIGURED_URLS:
 
             results.append({
@@ -339,8 +399,37 @@ def retrieve_approved_sources(
 
             continue
 
-        # Create a dedicated pinned client for robots.txt.
+        # -----------------------------------------
+        # 3. First permission checkpoint.
+        #
+        # No network client may be created before
+        # documented retrieval permissions pass.
+        # -----------------------------------------
+
         try:
+
+            validate_retrieval_permission(
+                db,
+                source,
+                source_url,
+            )
+
+        except SourcePermissionError as exc:
+
+            results.append({
+                **result,
+                "status": "skipped_source_permissions",
+                "details": str(exc),
+            })
+
+            continue
+
+        # -----------------------------------------
+        # 4. Create a dedicated pinned robots client.
+        # -----------------------------------------
+
+        try:
+
             robots_client = create_safe_client(
                 source_url
             )
@@ -356,6 +445,10 @@ def retrieve_approved_sources(
             })
 
             continue
+
+        # -----------------------------------------
+        # 5. Verify current robots.txt permission.
+        # -----------------------------------------
 
         with robots_client as client:
 
@@ -376,8 +469,37 @@ def retrieve_approved_sources(
 
             continue
 
-        # Resolve and pin again for the actual webpage.
+        # -----------------------------------------
+        # 6. Second permission checkpoint.
+        #
+        # Permissions may have changed or expired
+        # during robots.txt verification.
+        # -----------------------------------------
+
         try:
+
+            validate_retrieval_permission(
+                db,
+                source,
+                source_url,
+            )
+
+        except SourcePermissionError as exc:
+
+            results.append({
+                **result,
+                "status": "skipped_source_permissions",
+                "details": str(exc),
+            })
+
+            continue
+
+        # -----------------------------------------
+        # 7. Resolve and pin the webpage connection.
+        # -----------------------------------------
+
+        try:
+
             page_client = create_safe_client(
                 source_url
             )
@@ -394,7 +516,12 @@ def retrieve_approved_sources(
 
             continue
 
+        # -----------------------------------------
+        # 8. Retrieve and extract webpage content.
+        # -----------------------------------------
+
         try:
+
             with page_client as client:
 
                 with client.stream(
@@ -403,6 +530,7 @@ def retrieve_approved_sources(
                 ) as response:
 
                     # Never follow redirects.
+
                     if 300 <= response.status_code < 400:
 
                         results.append({
@@ -461,6 +589,35 @@ def retrieve_approved_sources(
                 })
 
                 continue
+
+            # -------------------------------------
+            # 9. Final permission checkpoint.
+            #
+            # Do not release extracted content if
+            # permissions changed during retrieval.
+            # -------------------------------------
+
+            try:
+
+                validate_retrieval_permission(
+                    db,
+                    source,
+                    source_url,
+                )
+
+            except SourcePermissionError as exc:
+
+                results.append({
+                    **result,
+                    "status": "skipped_source_permissions",
+                    "details": str(exc),
+                })
+
+                continue
+
+            # -------------------------------------
+            # 10. Return permitted retrieved content.
+            # -------------------------------------
 
             results.append({
                 **result,

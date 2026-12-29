@@ -45,8 +45,17 @@ class KnowledgeSource(Base):
         nullable=False,
     )
 
+    # -----------------------------------------
+    # Licensing documentation
+    # -----------------------------------------
+
     license_info: Mapped[str | None] = mapped_column(
         Text,
+        nullable=True,
+    )
+
+    license_name: Mapped[str | None] = mapped_column(
+        String(200),
         nullable=True,
     )
 
@@ -55,28 +64,122 @@ class KnowledgeSource(Base):
         nullable=True,
     )
 
-    robots_checked_at: Mapped[datetime | None] = mapped_column(
+    # -----------------------------------------
+    # Explicit content usage permissions
+    # -----------------------------------------
+
+    automated_retrieval_allowed: Mapped[
+        bool | None
+    ] = mapped_column(
+        Boolean,
+        nullable=True,
+    )
+
+    ai_processing_allowed: Mapped[
+        bool | None
+    ] = mapped_column(
+        Boolean,
+        nullable=True,
+    )
+
+    evidence_storage_allowed: Mapped[
+        bool | None
+    ] = mapped_column(
+        Boolean,
+        nullable=True,
+    )
+
+    educational_adaptation_allowed: Mapped[
+        bool | None
+    ] = mapped_column(
+        Boolean,
+        nullable=True,
+    )
+
+    commercial_use_allowed: Mapped[
+        bool | None
+    ] = mapped_column(
+        Boolean,
+        nullable=True,
+    )
+
+    # -----------------------------------------
+    # Attribution requirements
+    # -----------------------------------------
+
+    attribution_required: Mapped[
+        bool | None
+    ] = mapped_column(
+        Boolean,
+        nullable=True,
+    )
+
+    attribution_text: Mapped[
+        str | None
+    ] = mapped_column(
+        Text,
+        nullable=True,
+    )
+
+    # -----------------------------------------
+    # Permission review lifecycle
+    # -----------------------------------------
+
+    permission_reviewed_at: Mapped[
+        datetime | None
+    ] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
     )
 
-    robots_allowed: Mapped[bool | None] = mapped_column(
+    permission_expires_at: Mapped[
+        datetime | None
+    ] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    # -----------------------------------------
+    # Automated retrieval and robots policy
+    # -----------------------------------------
+
+    robots_checked_at: Mapped[
+        datetime | None
+    ] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    robots_allowed: Mapped[
+        bool | None
+    ] = mapped_column(
         Boolean,
         nullable=True,
     )
+
+    # -----------------------------------------
+    # Administrator review and audit
+    # -----------------------------------------
 
     review_notes: Mapped[str | None] = mapped_column(
         Text,
         nullable=True,
     )
 
-    reviewed_by: Mapped[uuid.UUID | None] = mapped_column(
+    reviewed_by: Mapped[
+        uuid.UUID | None
+    ] = mapped_column(
         Uuid,
-        ForeignKey("parents.id", ondelete="SET NULL"),
+        ForeignKey(
+            "parents.id",
+            ondelete="SET NULL",
+        ),
         nullable=True,
     )
 
-    reviewed_at: Mapped[datetime | None] = mapped_column(
+    reviewed_at: Mapped[
+        datetime | None
+    ] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
     )

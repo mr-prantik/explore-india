@@ -3,11 +3,11 @@ import unittest
 import uuid
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
-from threading import Barrier
+from datetime import datetime, timedelta, timezone
+from threading import Barrier, Event
 from unittest.mock import patch
 
-from sqlalchemy import text
+from sqlalchemy import text, select
 from sqlalchemy.exc import IntegrityError
 
 import app.models
@@ -31,6 +31,8 @@ from app.services.knowledge_persistence import (
     persist_knowledge_facts,
 )
 
+
+from app.services.source_permissions import SourcePermissionError
 
 SOURCE_URL = "https://example.com/integration-test"
 
@@ -112,6 +114,16 @@ class TestKnowledgePostgres(unittest.TestCase):
                 source_title="Simulated Educational Source",
                 source_url=SOURCE_URL,
                 verification_status="approved",
+                license_name="Simulated Test License",
+                automated_retrieval_allowed=True,
+                ai_processing_allowed=True,
+                evidence_storage_allowed=True,
+                educational_adaptation_allowed=True,
+                commercial_use_allowed=True,
+                attribution_required=True,
+                attribution_text="Integration Test Publisher",
+                permission_reviewed_at=datetime.now(timezone.utc),
+                permission_expires_at=datetime.now(timezone.utc) + timedelta(days=30),
                 license_info="Simulated test permission only.",
                 policy_url="https://example.com/policy",
                 robots_allowed=True,
@@ -512,6 +524,81 @@ class TestKnowledgePostgres(unittest.TestCase):
         self.assertEqual(
             self.count_facts(), 1
         )
+
+
+    def update_source(self, **changes):
+        with TestSessionLocal() as db:
+            source = db.get(KnowledgeSource, self.source_id)
+            for field, value in changes.items():
+                setattr(source, field, value)
+            db.commit()
+
+    def test_storage_denied(self):
+        self.update_source(evidence_storage_allowed=False)
+        with self.assertRaises(SourcePermissionError):
+            self.persist()
+        self.assertEqual(self.count_facts(), 0)
+
+    def test_storage_unknown(self):
+        self.update_source(evidence_storage_allowed=None)
+        with self.assertRaises(SourcePermissionError):
+            self.persist()
+        self.assertEqual(self.count_facts(), 0)
+
+    def test_storage_expired(self):
+        self.update_source(permission_expires_at=datetime.now(timezone.utc) - timedelta(seconds=1))
+        with self.assertRaises(SourcePermissionError):
+            self.persist()
+        self.assertEqual(self.count_facts(), 0)
+
+    def test_storage_stale_identity_map(self):
+        with TestSessionLocal() as db:
+            cached = db.get(KnowledgeSource, self.source_id)
+            self.assertIs(cached.evidence_storage_allowed, True)
+            self.update_source(evidence_storage_allowed=False)
+            self.assertIs(cached.evidence_storage_allowed, True)
+            with self.assertRaises(SourcePermissionError):
+                persist_knowledge_facts(db, self.source_id, self.destination_id,
+                                        self.category_id, SOURCE_URL, SOURCE_TEXT, [self.fact])
+        self.assertEqual(self.count_facts(), 0)
+
+    def test_storage_expiry_after_real_flush(self):
+        from app.services import knowledge_persistence as service
+        from app.services.source_permissions import validate_source_permissions
+        calls = 0
+        def validate(source, operation):
+            nonlocal calls
+            calls += 1
+            now = datetime.now(timezone.utc)
+            if calls == 3:
+                now = source.permission_expires_at
+            return validate_source_permissions(source, operation, now=now)
+        with patch.object(service, "validate_source_permissions", side_effect=validate):
+            with self.assertRaises(SourcePermissionError):
+                self.persist()
+        self.assertEqual(calls, 3)
+        self.assertEqual(self.count_facts(), 0)
+
+    def test_storage_revocation_commits_before_insert(self):
+        started = Event()
+        def worker():
+            with TestSessionLocal() as db:
+                db.execute(text("SET LOCAL lock_timeout = '10s'"))
+                started.set()
+                return persist_knowledge_facts(db, self.source_id, self.destination_id,
+                                               self.category_id, SOURCE_URL, SOURCE_TEXT, [self.fact])
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with TestSessionLocal() as db:
+                source = db.execute(select(KnowledgeSource).where(
+                    KnowledgeSource.id == self.source_id).with_for_update()).scalar_one()
+                source.evidence_storage_allowed = False
+                db.flush()
+                future = executor.submit(worker)
+                self.assertTrue(started.wait(timeout=5))
+                db.commit()
+            with self.assertRaises(SourcePermissionError):
+                future.result(timeout=15)
+        self.assertEqual(self.count_facts(), 0)
 
 
 if __name__ == "__main__":

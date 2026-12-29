@@ -22,6 +22,61 @@ from app.services.knowledge_persistence import (
     persist_knowledge_facts,
 )
 
+from app.services.source_permissions import (
+    SourceOperation,
+    SourcePermissionError,
+    validate_source_permissions,
+)
+
+
+def validate_ingestion_permission(
+    db: Session,
+    knowledge_source_id: uuid.UUID,
+    expected_url: str | None = None,
+    operation: SourceOperation = SourceOperation.AI_PROCESSING,
+) -> KnowledgeSource:
+    """
+    Load current source permissions and verify that
+    the requested ingestion operation is permitted.
+
+    This function does not approve sources or commit
+    database changes.
+    """
+
+    source = db.get(
+        KnowledgeSource,
+        knowledge_source_id,
+        populate_existing=True,
+    )
+
+    if source is None:
+
+        raise SourcePermissionError(
+            "Knowledge source was not found."
+        )
+
+    if (
+        expected_url is not None
+        and source.source_url != expected_url
+    ):
+
+        raise SourcePermissionError(
+            "Source URL changed during ingestion."
+        )
+
+    if not validate_source_url(source.source_url):
+
+        raise SourcePermissionError(
+            "Source URL is not permitted."
+        )
+
+    validate_source_permissions(
+        source,
+        operation,
+    )
+
+    return source
+
 
 def ingest_knowledge(
     db: Session,
@@ -33,9 +88,20 @@ def ingest_knowledge(
     """
     Retrieve, extract, validate and persist knowledge.
 
-    Only approved sources may be processed.
+    Security and governance controls:
 
-    All newly stored facts require human review.
+    - Mandatory administrator source approval.
+    - Explicit automated retrieval permission.
+    - Explicit AI processing permission.
+    - Explicit evidence storage permission.
+    - Valid licensing documentation.
+    - Documented attribution requirements.
+    - Permission expiration enforcement.
+    - Current database permission checks.
+    - Source URL consistency.
+    - Permission revalidation before AI processing.
+    - Permission revalidation after AI processing.
+    - Mandatory human review of newly stored facts.
 
     Use a dedicated database session because this
     service manages transaction boundaries.
@@ -43,7 +109,9 @@ def ingest_knowledge(
 
     try:
 
+        # -----------------------------------------
         # 1. Validate destination.
+        # -----------------------------------------
 
         destination = db.get(
             Destination,
@@ -51,16 +119,20 @@ def ingest_knowledge(
         )
 
         if destination is None:
+
             raise ValueError(
                 "Destination was not found."
             )
 
         if not destination.is_active:
+
             raise ValueError(
                 "Destination is inactive."
             )
 
+        # -----------------------------------------
         # 2. Validate learning category.
+        # -----------------------------------------
 
         category = db.get(
             LearningCategory,
@@ -68,50 +140,27 @@ def ingest_knowledge(
         )
 
         if category is None:
+
             raise ValueError(
                 "Learning category was not found."
             )
 
-        # 3. Validate knowledge source.
+        # -----------------------------------------
+        # 3. Initial permission checkpoint.
+        #
+        # Ingestion includes retrieval, AI processing
+        # and evidence storage. All three operations
+        # must be permitted before starting.
+        # -----------------------------------------
 
-        source = db.get(
-            KnowledgeSource,
-            knowledge_source_id,
+        source = validate_ingestion_permission(
+            db=db,
+            knowledge_source_id=knowledge_source_id,
+            operation=SourceOperation.FACT_STORAGE,
         )
 
-        if source is None:
-            raise ValueError(
-                "Knowledge source was not found."
-            )
-
-        if source.verification_status != "approved":
-            raise ValueError(
-                "Knowledge source is not approved."
-            )
-
-        if source.robots_allowed is not True:
-            raise ValueError(
-                "Source retrieval permission is missing."
-            )
-
-        if not all([
-            source.license_info,
-            source.policy_url,
-            source.review_notes,
-            source.reviewed_at,
-            source.robots_checked_at,
-        ]):
-            raise ValueError(
-                "Source approval information is incomplete."
-            )
-
-        if not validate_source_url(source.source_url):
-            raise ValueError(
-                "Source URL is not permitted."
-            )
-
-        # Preserve context before ending the read
-        # transaction.
+        # Preserve context before ending the
+        # initial read transaction.
 
         destination_name = destination.name
         category_name = category.name
@@ -119,15 +168,17 @@ def ingest_knowledge(
 
         db.rollback()
 
+        # -----------------------------------------
         # 4. Retrieve approved source material.
+        #
+        # The retrieval service independently
+        # validates automated retrieval permissions.
+        # -----------------------------------------
 
         retrieval_results = retrieve_approved_sources(
             db,
             knowledge_source_id=knowledge_source_id,
         )
-
-        # End the retrieval read transaction before
-        # making an external AI request.
 
         db.rollback()
 
@@ -136,18 +187,23 @@ def ingest_knowledge(
         for result in retrieval_results:
 
             if result.get("status") != "retrieved":
+
                 continue
 
             page = result.get("page")
 
             if not isinstance(page, dict):
+
                 continue
 
             if page.get("source_url") == source_url:
+
                 selected_page = page
+
                 break
 
         if selected_page is None:
+
             return {
                 "status": "retrieval_unavailable",
                 "destination": destination_name,
@@ -164,6 +220,7 @@ def ingest_knowledge(
             not isinstance(source_text, str)
             or not source_text.strip()
         ):
+
             return {
                 "status": "no_readable_content",
                 "destination": destination_name,
@@ -172,33 +229,31 @@ def ingest_knowledge(
                 "inserted_count": 0,
             }
 
-        # 5. Recheck source approval before AI processing.
+        # -----------------------------------------
+        # 5. Pre-AI permission checkpoint.
+        #
+        # Permissions may have changed during
+        # webpage retrieval.
+        #
+        # Never transmit source content to the
+        # external AI provider without revalidation.
+        # -----------------------------------------
 
-        source = db.get(
-            KnowledgeSource,
-            knowledge_source_id,
+        validate_ingestion_permission(
+            db=db,
+            knowledge_source_id=knowledge_source_id,
+            expected_url=source_url,
+            operation=SourceOperation.FACT_STORAGE,
         )
 
-        if (
-            source is None
-            or source.verification_status != "approved"
-            or source.source_url != source_url
-            or source.robots_allowed is not True
-            or not all([
-                source.license_info,
-                source.policy_url,
-                source.review_notes,
-                source.reviewed_at,
-                source.robots_checked_at,
-            ])
-        ):
-            raise ValueError(
-                "Source approval changed during retrieval."
-            )
+        # Do not keep a database transaction open
+        # while waiting for an external AI response.
 
         db.rollback()
 
+        # -----------------------------------------
         # 6. Extract and validate candidate facts.
+        # -----------------------------------------
 
         extraction = extract_knowledge_facts(
             provider=provider,
@@ -208,9 +263,29 @@ def ingest_knowledge(
             category_name=category_name,
         )
 
+        # -----------------------------------------
+        # 7. Post-AI permission checkpoint.
+        #
+        # Source permissions may have been revoked
+        # or expired while the AI request was running.
+        #
+        # If permission validation fails, discard
+        # generated results without storing facts.
+        # -----------------------------------------
+
+        validate_ingestion_permission(
+            db=db,
+            knowledge_source_id=knowledge_source_id,
+            expected_url=source_url,
+            operation=SourceOperation.FACT_STORAGE,
+        )
+
+        db.rollback()
+
         accepted_facts = extraction["accepted"]
 
         if not accepted_facts:
+
             return {
                 "status": "no_valid_facts",
                 "destination": destination_name,
@@ -225,8 +300,15 @@ def ingest_knowledge(
                 "inserted_count": 0,
             }
 
-        # 7. Persist validated facts.
-        # Persistence rechecks approval under a row lock.
+        # -----------------------------------------
+        # 8. Persist validated facts.
+        #
+        # The persistence service currently rechecks
+        # source approval under a database row lock.
+        #
+        # Full storage permission enforcement will
+        # also be integrated there in Step 29.17.
+        # -----------------------------------------
 
         persistence = persist_knowledge_facts(
             db=db,
@@ -237,6 +319,13 @@ def ingest_knowledge(
             source_text=source_text,
             facts=accepted_facts,
         )
+
+        # -----------------------------------------
+        # 9. Return ingestion summary.
+        #
+        # All newly stored facts remain pending
+        # until an administrator reviews them.
+        # -----------------------------------------
 
         return {
             **persistence,
