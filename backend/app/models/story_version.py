@@ -188,6 +188,11 @@ class StoryVersion(Base):
         nullable=True,
     )
 
+    approved_content_fingerprint: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
     published_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey(
             "parents.id",

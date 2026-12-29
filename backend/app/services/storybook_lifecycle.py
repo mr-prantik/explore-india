@@ -24,6 +24,11 @@ from app.services.storybook_readiness import (
     validate_storybook_readiness,
 )
 
+from app.services.storybook_integrity import (
+    generate_storybook_content_fingerprint,
+    validate_approved_content_fingerprint,
+)
+
 
 class StorybookLifecycleError(ValueError):
     """Invalid storybook lifecycle operation."""
@@ -677,17 +682,42 @@ def perform_storybook_transition(
 
         elif operation in {"approve", "reject"}:
 
+            if operation == "approve":
+
+                approved_fingerprint = (
+                    generate_storybook_content_fingerprint(
+                        db=db,
+                        story_version_id=version.id,
+                    )
+                )
+
+            else:
+
+                approved_fingerprint = None
+
             version.reviewed_by = administrator_id
 
             version.reviewed_at = now
 
             version.review_notes = notes
 
+            version.approved_content_fingerprint = (
+                approved_fingerprint
+            )
+
         # ------------------------------------------------
         # Publish an approved version
         # ------------------------------------------------
 
         elif operation == "publish":
+
+            # Verify that the persisted storybook still
+            # matches the administrator-approved content.
+
+            validate_approved_content_fingerprint(
+                db=db,
+                story_version_id=version.id,
+            )
 
             replaced_version_id = (
                 withdraw_previous_published_version(
@@ -701,7 +731,6 @@ def perform_storybook_transition(
             version.published_by = administrator_id
 
             version.published_at = now
-
         # ------------------------------------------------
         # Withdraw published content
         # ------------------------------------------------

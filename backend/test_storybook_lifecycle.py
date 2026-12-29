@@ -29,6 +29,10 @@ from app.services.storybook_readiness import (
     StorybookReadinessError,
 )
 
+from app.services.storybook_integrity import (
+    StorybookIntegrityError,
+)
+
 
 MODULE = "app.services.storybook_lifecycle"
 
@@ -434,6 +438,7 @@ class TestStorybookLifecycleService(unittest.TestCase):
             reviewed_by=None,
             reviewed_at=None,
             review_notes=None,
+            approved_content_fingerprint=None,
             published_by=None,
             published_at=None,
             withdrawn_by=None,
@@ -485,6 +490,32 @@ class TestStorybookLifecycleService(unittest.TestCase):
 
         self.addCleanup(
             self.readiness_patch.stop
+        )
+
+        self.fingerprint_patch = patch(
+            f"{MODULE}.generate_storybook_content_fingerprint",
+            return_value="a" * 64,
+        )
+
+        self.mock_fingerprint = (
+            self.fingerprint_patch.start()
+        )
+
+        self.addCleanup(
+            self.fingerprint_patch.stop
+        )
+
+        self.integrity_patch = patch(
+            f"{MODULE}.validate_approved_content_fingerprint",
+            return_value="a" * 64,
+        )
+
+        self.mock_integrity = (
+            self.integrity_patch.start()
+        )
+
+        self.addCleanup(
+            self.integrity_patch.stop
         )
 
         self.replacement_patch = patch(
@@ -1264,6 +1295,125 @@ class TestStorybookLifecycleService(unittest.TestCase):
             version_id=self.version_id,
             validate_dependencies=False,
         )
+
+    # --------------------------------------------------
+    # Approval fingerprint integration
+    # --------------------------------------------------
+
+    def test_approval_stores_content_fingerprint(self):
+
+        self.version.status = "pending_review"
+
+        self.approve()
+
+        self.mock_fingerprint.assert_called_once_with(
+            db=self.db,
+            story_version_id=self.version_id,
+        )
+
+        self.assertEqual(
+            self.version.approved_content_fingerprint,
+            "a" * 64,
+        )
+
+        self.mock_integrity.assert_not_called()
+
+        self.db.commit.assert_called_once()
+
+    def test_rejection_clears_content_fingerprint(self):
+
+        self.version.status = "pending_review"
+
+        self.version.approved_content_fingerprint = "a" * 64
+
+        self.reject()
+
+        self.assertIsNone(
+            self.version.approved_content_fingerprint
+        )
+
+        self.mock_fingerprint.assert_not_called()
+
+        self.mock_integrity.assert_not_called()
+
+    def test_publication_verifies_content_fingerprint(self):
+
+        self.version.status = "approved"
+
+        self.version.approved_content_fingerprint = "a" * 64
+
+        self.publish()
+
+        self.mock_integrity.assert_called_once_with(
+            db=self.db,
+            story_version_id=self.version_id,
+        )
+
+        self.mock_fingerprint.assert_not_called()
+
+        self.assertEqual(
+            self.version.approved_content_fingerprint,
+            "a" * 64,
+        )
+
+    def test_fingerprint_mismatch_blocks_replacement(self):
+
+        self.version.status = "approved"
+
+        self.version.approved_content_fingerprint = "a" * 64
+
+        self.mock_integrity.side_effect = (
+            StorybookIntegrityError(
+                "Storybook content changed after approval."
+            )
+        )
+
+        with self.assertRaises(StorybookIntegrityError):
+
+            self.publish()
+
+        self.assertEqual(
+            self.version.status,
+            "approved",
+        )
+
+        self.assertIsNone(self.version.published_at)
+
+        self.mock_replacement.assert_not_called()
+
+        self.db.commit.assert_not_called()
+
+        self.db.rollback.assert_called_once()
+
+    def test_fingerprint_generation_failure_blocks_approval(self):
+
+        self.version.status = "pending_review"
+
+        self.mock_fingerprint.side_effect = (
+            StorybookIntegrityError(
+                "Storybook content cannot be fingerprinted."
+            )
+        )
+
+        with self.assertRaises(StorybookIntegrityError):
+
+            self.approve()
+
+        self.assertEqual(
+            self.version.status,
+            "pending_review",
+        )
+
+        self.assertIsNone(self.version.reviewed_at)
+
+        self.assertIsNone(
+            self.version.approved_content_fingerprint
+        )
+
+        self.db.commit.assert_not_called()
+
+        self.db.rollback.assert_called_once()
+
 
     def test_complete_lifecycle(self):
 
