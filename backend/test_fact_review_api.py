@@ -1,4 +1,3 @@
-
 import secrets
 import unittest
 import uuid
@@ -43,6 +42,15 @@ def override_get_db():
     finally:
 
         db.close()
+
+
+PERMISSIONS = (
+            "automated_retrieval_allowed",
+            "ai_processing_allowed",
+            "evidence_storage_allowed",
+            "educational_adaptation_allowed",
+            "commercial_use_allowed",
+        )
 
 
 class TestFactReviewAPI(unittest.TestCase):
@@ -257,6 +265,16 @@ class TestFactReviewAPI(unittest.TestCase):
                 source_title="Simulated API Test Source",
                 source_url=self.source_url,
                 verification_status="approved",
+                license_name="Simulated test license",
+                automated_retrieval_allowed=True,
+                ai_processing_allowed=True,
+                evidence_storage_allowed=True,
+                educational_adaptation_allowed=True,
+                commercial_use_allowed=True,
+                attribution_required=True,
+                attribution_text="Simulated test attribution.",
+                permission_reviewed_at=self.now,
+                permission_expires_at=self.now + timedelta(days=30),
                 license_info="Simulated test permission.",
                 policy_url="https://example.com/policy",
                 robots_allowed=True,
@@ -949,6 +967,107 @@ class TestFactReviewAPI(unittest.TestCase):
             response.json()["total"],
             1,
         )
+
+
+    def update_source_permissions(self, **changes):
+        with TestSessionLocal() as db:
+            source = db.get(KnowledgeSource, self.source_id)
+            for key, value in changes.items():
+                setattr(source, key, value)
+            db.commit()
+
+    def test_each_denied_or_unknown_permission_blocks_api_approval(self):
+        for field in PERMISSIONS:
+            for value in (False, None):
+                with self.subTest(field=field, value=value):
+                    self.update_source_permissions(**{field: value})
+                    response = self.client.patch(
+                        self.review_url(),
+                        headers=self.admin_headers,
+                        json=self.review_payload(),
+                    )
+                    self.assertEqual(response.status_code, 400)
+                    self.assert_fact_pending()
+                    self.update_source_permissions(**{field: True})
+
+    def test_expired_permission_blocks_api_approval(self):
+        self.update_source_permissions(
+            permission_expires_at=self.now - timedelta(seconds=1)
+        )
+        response = self.client.patch(
+            self.review_url(),
+            headers=self.admin_headers,
+            json=self.review_payload(),
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assert_fact_pending()
+
+    def test_missing_attribution_blocks_api_approval(self):
+        self.update_source_permissions(attribution_text=None)
+        response = self.client.patch(
+            self.review_url(),
+            headers=self.admin_headers,
+            json=self.review_payload(),
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assert_fact_pending()
+
+    def test_rejection_after_permission_denial(self):
+        self.update_source_permissions(commercial_use_allowed=False)
+        response = self.client.patch(
+            self.review_url(),
+            headers=self.admin_headers,
+            json=self.review_payload(decision="rejected"),
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["review_status"], "rejected")
+
+    def test_statistics_exclude_and_restore_permission_ineligible_fact(self):
+        response = self.client.patch(
+            self.review_url(),
+            headers=self.admin_headers,
+            json=self.review_payload(),
+        )
+        self.assertEqual(response.status_code, 200)
+        original = response.json()
+
+        def statistics():
+            response = self.client.get(
+                f"{BASE_URL}/statistics", headers=self.admin_headers
+            )
+            self.assertEqual(response.status_code, 200)
+            return response.json()
+
+        before = statistics()
+        for changes in (
+            {"educational_adaptation_allowed": False},
+            {"ai_processing_allowed": None},
+            {"permission_expires_at": self.now - timedelta(seconds=1)},
+        ):
+            with self.subTest(changes=changes):
+                self.update_source_permissions(**changes)
+                blocked = statistics()
+                self.assertEqual(blocked["approved"], before["approved"])
+                self.assertEqual(
+                    blocked["eligible_for_storybooks"],
+                    before["eligible_for_storybooks"] - 1,
+                )
+                self.update_source_permissions(
+                    educational_adaptation_allowed=True,
+                    ai_processing_allowed=True,
+                    permission_expires_at=self.now + timedelta(days=30),
+                )
+                self.assertEqual(
+                    statistics()["eligible_for_storybooks"],
+                    before["eligible_for_storybooks"],
+                )
+
+        detail = self.client.get(
+            f"{BASE_URL}/{self.fact_id}", headers=self.admin_headers
+        )
+        self.assertEqual(detail.status_code, 200)
+        for key in ("review_status", "reviewed_by", "reviewed_at", "review_notes"):
+            self.assertEqual(detail.json()[key], original[key])
 
 
 if __name__ == "__main__":

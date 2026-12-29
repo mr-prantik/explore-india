@@ -1,9 +1,8 @@
-
 import unittest
 import uuid
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from threading import Barrier
 from unittest.mock import patch
 
@@ -29,6 +28,15 @@ from app.services.fact_review import (
     list_knowledge_facts,
     get_knowledge_fact_statistics,
 )
+
+
+PERMISSIONS = (
+            "automated_retrieval_allowed",
+            "ai_processing_allowed",
+            "evidence_storage_allowed",
+            "educational_adaptation_allowed",
+            "commercial_use_allowed",
+        )
 
 
 class TestFactReviewPostgres(unittest.TestCase):
@@ -133,6 +141,16 @@ class TestFactReviewPostgres(unittest.TestCase):
                 source_title="Simulated Test Source",
                 source_url=self.source_url,
                 verification_status="approved",
+                license_name="Simulated test license",
+                automated_retrieval_allowed=True,
+                ai_processing_allowed=True,
+                evidence_storage_allowed=True,
+                educational_adaptation_allowed=True,
+                commercial_use_allowed=True,
+                attribution_required=True,
+                attribution_text="Simulated test attribution.",
+                permission_reviewed_at=self.now,
+                permission_expires_at=self.now + timedelta(days=30),
                 license_info="Simulated test permission.",
                 policy_url="https://example.com/policy",
                 robots_allowed=True,
@@ -826,6 +844,100 @@ class TestFactReviewPostgres(unittest.TestCase):
         self.assertIsNotNone(
             fact.reviewed_at
         )
+
+
+    def test_each_denied_or_unknown_permission_blocks_approval(self):
+        for field in PERMISSIONS:
+            for value in (False, None):
+                with self.subTest(field=field, value=value):
+                    self.update_source(**{field: value})
+                    with self.assertRaisesRegex(FactReviewError, field):
+                        self.perform_review()
+                    fact = self.read_fact()
+                    self.assertEqual(fact.review_status, "pending")
+                    self.assertIsNone(fact.reviewed_by)
+                    self.update_source(**{field: True})
+
+    def test_expired_permission_blocks_approval(self):
+        self.update_source(
+            permission_expires_at=self.now - timedelta(seconds=1)
+        )
+        with self.assertRaisesRegex(FactReviewError, "expired"):
+            self.perform_review()
+        self.assertEqual(self.read_fact().review_status, "pending")
+
+    def test_missing_attribution_blocks_approval(self):
+        self.update_source(attribution_text=None)
+        with self.assertRaises(FactReviewError):
+            self.perform_review()
+        self.assertEqual(self.read_fact().review_status, "pending")
+
+    def test_rejection_allowed_after_permission_denial(self):
+        self.perform_review()
+        self.update_source(commercial_use_allowed=False)
+        self.assertEqual(self.perform_review("rejected"), "rejected")
+
+    def test_eligibility_removal_and_restoration_preserve_review_audit(self):
+        self.perform_review()
+        original = self.read_fact()
+
+        def statistics():
+            with TestSessionLocal() as db:
+                return get_knowledge_fact_statistics(db)
+
+        before = statistics()
+        for field in PERMISSIONS:
+            for value in (False, None):
+                with self.subTest(field=field, value=value):
+                    self.update_source(**{field: value})
+                    after = statistics()
+                    self.assertEqual(after["approved"], before["approved"])
+                    self.assertEqual(
+                        after["eligible_for_storybooks"],
+                        before["eligible_for_storybooks"] - 1,
+                    )
+                    self.update_source(**{field: True})
+                    self.assertEqual(
+                        statistics()["eligible_for_storybooks"],
+                        before["eligible_for_storybooks"],
+                    )
+
+        self.update_source(
+            permission_expires_at=self.now - timedelta(seconds=1)
+        )
+        blocked = statistics()
+        self.assertEqual(blocked["approved"], before["approved"])
+        self.assertEqual(
+            blocked["eligible_for_storybooks"],
+            before["eligible_for_storybooks"] - 1,
+        )
+        self.update_source(
+            permission_expires_at=self.now + timedelta(days=30)
+        )
+        self.assertEqual(
+            statistics()["eligible_for_storybooks"],
+            before["eligible_for_storybooks"],
+        )
+        final = self.read_fact()
+        self.assertEqual(final.review_status, original.review_status)
+        self.assertEqual(final.reviewed_by, original.reviewed_by)
+        self.assertEqual(final.reviewed_at, original.reviewed_at)
+        self.assertEqual(final.review_notes, original.review_notes)
+
+    def test_statistics_refresh_cached_source_permissions(self):
+        self.perform_review()
+        with TestSessionLocal() as db:
+            cached_source = db.get(KnowledgeSource, self.source_id)
+            self.assertTrue(cached_source.commercial_use_allowed)
+            before = get_knowledge_fact_statistics(db)
+            self.update_source(commercial_use_allowed=False)
+            # PostgreSQL's default READ COMMITTED isolation sees the change.
+            after = get_knowledge_fact_statistics(db)
+            self.assertEqual(after["approved"], before["approved"])
+            self.assertEqual(
+                after["eligible_for_storybooks"],
+                before["eligible_for_storybooks"] - 1,
+            )
 
 
 if __name__ == "__main__":

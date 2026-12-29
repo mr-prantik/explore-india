@@ -1,8 +1,7 @@
-
 import unittest
 import uuid
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -26,6 +25,15 @@ from app.services.fact_review import (
     list_knowledge_facts,
     get_knowledge_fact_statistics,
 )
+
+
+PERMISSIONS = (
+            "automated_retrieval_allowed",
+            "ai_processing_allowed",
+            "evidence_storage_allowed",
+            "educational_adaptation_allowed",
+            "commercial_use_allowed",
+        )
 
 
 class TestFactReviewSchema(unittest.TestCase):
@@ -153,6 +161,16 @@ class TestFactReviewService(unittest.TestCase):
             id=self.source_id,
             source_url=self.source_url,
             verification_status="approved",
+            license_name="Simulated test license",
+            automated_retrieval_allowed=True,
+            ai_processing_allowed=True,
+            evidence_storage_allowed=True,
+            educational_adaptation_allowed=True,
+            commercial_use_allowed=True,
+            attribution_required=True,
+            attribution_text="Simulated test attribution.",
+            permission_reviewed_at=self.now,
+            permission_expires_at=self.now + timedelta(days=30),
             robots_allowed=True,
             license_info="Simulated test license",
             policy_url="https://example.com/policy",
@@ -745,6 +763,76 @@ class TestFactReviewService(unittest.TestCase):
             result["eligible_for_storybooks"],
             0,
         )
+
+
+    def test_each_denied_or_unknown_permission_blocks_approval(self):
+        for field in PERMISSIONS:
+            for value in (False, None):
+                with self.subTest(field=field, value=value):
+                    setattr(self.source, field, value)
+                    self.db.execute.side_effect = [
+                        self.source_result, self.fact_result
+                    ]
+                    with self.assertRaisesRegex(FactReviewError, field):
+                        self.perform_review()
+                    self.assertEqual(self.fact.review_status, "pending")
+                    self.assertIsNone(self.fact.reviewed_by)
+                    setattr(self.source, field, True)
+        self.db.commit.assert_not_called()
+
+    def test_expired_permission_blocks_approval(self):
+        self.source.permission_expires_at = self.now - timedelta(seconds=1)
+        with self.assertRaisesRegex(FactReviewError, "expired"):
+            self.perform_review()
+        self.db.commit.assert_not_called()
+
+    def test_missing_attribution_blocks_approval(self):
+        self.source.attribution_text = None
+        with self.assertRaises(FactReviewError):
+            self.perform_review()
+        self.db.commit.assert_not_called()
+
+    def test_missing_permission_review_timestamp_blocks_approval(self):
+        self.source.permission_reviewed_at = None
+        with self.assertRaises(FactReviewError):
+            self.perform_review()
+        self.db.commit.assert_not_called()
+
+    def test_rejection_allowed_without_usage_permissions(self):
+        self.source.ai_processing_allowed = False
+        self.source.permission_expires_at = self.now - timedelta(days=1)
+        self.assertEqual(self.perform_review("rejected").review_status, "rejected")
+
+    def test_storybook_eligibility_tracks_each_permission_and_restoration(self):
+        self.fact.review_status = "approved"
+        self.fact.reviewed_by = self.reviewer_id
+        self.fact.reviewed_at = self.now
+        self.fact.review_notes = "Verified supporting evidence."
+
+        def statistics():
+            counts = MagicMock()
+            counts.all.return_value = [("approved", 1)]
+            candidates = MagicMock()
+            candidates.all.return_value = [(self.fact, self.source)]
+            self.db.execute.side_effect = [counts, candidates]
+            return get_knowledge_fact_statistics(self.db)
+
+        self.assertEqual(statistics()["eligible_for_storybooks"], 1)
+        for field in PERMISSIONS:
+            for value in (False, None):
+                with self.subTest(field=field, value=value):
+                    setattr(self.source, field, value)
+                    result = statistics()
+                    self.assertEqual(result["approved"], 1)
+                    self.assertEqual(result["eligible_for_storybooks"], 0)
+                    setattr(self.source, field, True)
+                    self.assertEqual(statistics()["eligible_for_storybooks"], 1)
+
+        self.source.permission_expires_at = self.now - timedelta(seconds=1)
+        self.assertEqual(statistics()["eligible_for_storybooks"], 0)
+        self.source.permission_expires_at = self.now + timedelta(days=30)
+        self.assertEqual(statistics()["eligible_for_storybooks"], 1)
+        self.db.commit.assert_not_called()
 
 
 if __name__ == "__main__":
