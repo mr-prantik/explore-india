@@ -167,6 +167,11 @@ class TestIllustrationAssetPostgres(unittest.TestCase):
                 slug=(
                     f"category-{self.unique_suffix}"
                 ),
+                description=(
+                    "Temporary learning category "
+                    "for illustration integration testing."
+                ),
+                icon="book",
             )
         )
 
