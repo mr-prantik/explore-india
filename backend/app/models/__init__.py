@@ -18,6 +18,8 @@ from app.models.knowledge_fact import KnowledgeFact
 
 from app.models.story_fact import StoryFact
 
+from app.models.illustration_asset import IllustrationAsset
+
 __all__ = [
     "Parent",
     "ChildProfile",
@@ -33,4 +35,5 @@ __all__ = [
     "StorySource",
     "StoryActivity",
     "StoryFact",
+    "IllustrationAsset",
 ]

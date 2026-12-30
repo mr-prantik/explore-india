@@ -54,3 +54,12 @@ __pycache__/
 .env.ai
 .env.*
 !.env.example
+
+
+
+# Private media configuration
+.env.media
+
+# Generated media files
+/backend/var/media/
+/backend/var/media-test/

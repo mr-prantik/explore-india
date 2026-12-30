@@ -24,6 +24,9 @@ from app.routers.admin_knowledge_facts import (
     router as admin_knowledge_facts_router,
 )
 
+from app.routers.admin_storybooks import (
+    router as admin_storybooks_router,
+)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -55,6 +58,10 @@ app.include_router(quiz_router)
 app.include_router(knowledge_router)
 
 app.include_router(admin_knowledge_facts_router)
+
+app.include_router(
+    admin_storybooks_router
+)
 
 
 @app.get("/")
